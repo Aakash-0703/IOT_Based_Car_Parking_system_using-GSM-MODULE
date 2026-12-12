@@ -1,0 +1,189 @@
+#include <Servo.h>
+#include <Wire.h>
+#include <LiquidCrystal_I2C.h>
+#include <SoftwareSerial.h>
+
+LiquidCrystal_I2C lcd(0x27, 20, 4); 
+Servo myservo;
+
+SoftwareSerial gsm(12, 13); 
+
+#define ir_car1 6
+#define ir_car2 7
+#define ir_car3 8
+#define ir_car4 9
+#define ir_back 4
+
+#define trigPin 10
+#define echoPin 11
+
+int S1 = 0, S2 = 0, S3 = 0, S4 = 0;
+int slot = 4;
+
+bool parkingFullNotified = false;
+bool carEntering = false;
+bool carExiting = false;
+
+void setup() {
+  Serial.begin(9600);
+  gsm.begin(9600);
+
+  pinMode(ir_car1, INPUT);
+  pinMode(ir_car2, INPUT);
+  pinMode(ir_car3, INPUT);
+  pinMode(ir_car4, INPUT);
+  pinMode(ir_back, INPUT);
+  pinMode(trigPin, OUTPUT);
+  pinMode(echoPin, INPUT);
+
+  myservo.attach(3);
+  myservo.write(90); 
+
+  lcd.init();
+  lcd.backlight();
+  lcd.setCursor(2, 0);
+  lcd.print("Car Parking System");
+  lcd.setCursor(0, 1);
+  lcd.print("Waiting for GSM...");
+
+  Serial.println("System initializing...");
+  delay(10000); 
+
+  if (testGSM()) {
+    lcd.setCursor(0, 2);
+    lcd.print("GSM Ready          ");
+    sendSMS("System online. Parking ready.");
+    Serial.println("GSM ready. SMS sent.");
+  } else {
+    lcd.setCursor(0, 2);
+    lcd.print("GSM Not Responding");
+    Serial.println("GSM not responding.");
+  }
+
+  delay(3000);
+  lcd.clear();
+}
+
+void loop() {
+  Read_Sensor();
+  slot = 4 - (S1 + S2 + S3 + S4);
+  updateLCD();
+
+  Serial.print("Slot availability: ");
+  Serial.println(slot);
+  Serial.print("Sensor states: S1=");
+  Serial.print(S1);
+  Serial.print(" S2=");
+  Serial.print(S2);
+  Serial.print(" S3=");
+  Serial.print(S3);
+  Serial.print(" S4=");
+  Serial.println(S4);
+
+  int dist = getDistance();
+  Serial.print("Ultrasonic distance: ");
+  Serial.println(dist);
+
+  if (dist < 10 && !carEntering) {
+    carEntering = true;
+    if (slot > 0) {
+      Serial.println("Car detected at entry. Opening gate.");
+      myservo.write(180);
+      delay(2000);
+      myservo.write(90);
+      Serial.println("Gate closed.");
+    } else {
+      lcd.setCursor(0, 3);
+      lcd.print("  Parking Full!!!  ");
+      if (!parkingFullNotified) {
+        sendSMS("Alert: Parking is FULL.");
+        Serial.println("Parking full. SMS sent.");
+        parkingFullNotified = true;
+      }
+      delay(2000);
+      lcd.setCursor(0, 3);
+      lcd.print("                    ");
+    }
+  }
+  if (dist >= 10) carEntering = false;
+
+  // Car Exit
+  if (digitalRead(ir_back) == LOW && !carExiting) {
+    carExiting = true;
+    Serial.println("Car detected at exit. Opening gate.");
+    myservo.write(180);
+    delay(2000);
+    myservo.write(90);
+    Serial.println("Gate closed.");
+  }
+  if (digitalRead(ir_back) == HIGH) carExiting = false;
+
+  if (slot > 0 && parkingFullNotified) {
+    parkingFullNotified = false;
+    Serial.println("Slots available again. Resetting parking full notification.");
+  }
+
+  delay(500);
+}
+
+void Read_Sensor() {
+  S1 = digitalRead(ir_car1) == LOW ? 1 : 0;
+  S2 = digitalRead(ir_car2) == LOW ? 1 : 0;
+  S3 = digitalRead(ir_car3) == LOW ? 1 : 0;
+  S4 = digitalRead(ir_car4) == LOW ? 1 : 0;
+}
+
+int getDistance() {
+  digitalWrite(trigPin, LOW);
+  delayMicroseconds(2);
+  digitalWrite(trigPin, HIGH);
+  delayMicroseconds(10);
+  digitalWrite(trigPin, LOW);
+  long duration = pulseIn(echoPin, HIGH);
+  return duration * 0.034 / 2;
+}
+
+void updateLCD() {
+  lcd.setCursor(0, 0);
+  lcd.print("Available Slots: ");
+  lcd.print(slot);
+  lcd.print("  ");
+
+  lcd.setCursor(0, 1);
+  lcd.print("S1: ");
+  lcd.print(S1 ? "Fill " : "Empty");
+
+  lcd.setCursor(10, 1);
+  lcd.print("S2: ");
+  lcd.print(S2 ? "Fill " : "Empty");
+
+  lcd.setCursor(0, 2);
+  lcd.print("S3: ");
+  lcd.print(S3 ? "Fill " : "Empty");
+
+  lcd.setCursor(10, 2);
+  lcd.print("S4: ");
+  lcd.print(S4 ? "Fill " : "Empty");
+}
+
+void sendSMS(String message) {
+  gsm.println("AT+CMGF=1");
+  delay(1000);
+  gsm.println("AT+CMGS=\"+918778316990\""); 
+  delay(1000);
+  gsm.println(message);
+  gsm.write(26); 
+  delay(3000);
+}
+
+bool testGSM() {
+  gsm.println("AT");
+  long start = millis();
+  while (millis() - start < 5000) {
+    if (gsm.available()) {
+      String r = gsm.readString();
+      if (r.indexOf("OK") != -1) return true;
+    }
+  }
+  return false;
+}
